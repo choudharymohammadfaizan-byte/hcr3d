@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Hill Climb Racing 3D Pro</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { overflow:hidden; background:#1a1a2e; font-family:'Segoe UI',sans-serif; }
+  #gameContainer { position:fixed; inset:0; }
+  canvas { display:block; width:100%; height:100%; }
+
+  .hud {
+    position:fixed; top:0; left:0; width:100%; padding:12px 24px;
+    pointer-events:none; z-index:10;
+    display:flex; justify-content:space-between; align-items:flex-start;
+    gap:20px; flex-wrap:wrap;
+    background:rgba(0,0,0,0.5); backdrop-filter:blur(10px);
+  }
+  .hud-row { display:flex; flex-direction:column; align-items:flex-start; gap:4px; width:100%; }
+  .hud-label { font-size:11px; color:#888; text-transform:uppercase; letter-spacing:1px; }
+  .hud-value { font-size:24px; color:#fff; font-weight:bold; }
+
+  .fuel-bar-container {
+    width:300px; height:24px; background:#333; border-radius:12px; overflow:hidden;
+    margin-top:4px; flex:1; margin-right:16px;
+  }
+  .fuel-bar { height:100%; width:100%;
+    background:linear-gradient(90deg,#4a90e2,#f5a623);
+    transition:width 0.1s linear;
+    position:relative;
+  }
+  .fuel-bar::after {
+    content:''; position:absolute; right:0; top:0; bottom:0;
+    width:20px; background:rgba(255,255,255,0.3);
+    border-radius:0 12px 12px 0;
+    box-shadow:-2px 0 4px rgba(0,0,0,0.5);
+  }
+  .fuel-low .fuel-bar { background:linear-gradient(90deg,#e74c3c,#f5a623); }
+
+  .status { display:flex; align-items:center; gap:8px; }
+  .status-dot { width:8px; height:8px; border-radius:50%; background:#e74c3c; animation:pulse 2s infinite; }
+  @keyframes pulse { 0%{opacity:1} 50%{opacity:0.5} 100%{opacity:1} }
+
+  .control-panel {
+    position:fixed; bottom:0; left:0; width:100%; padding:16px;
+    pointer-events:none; z-index:10;
+    display:flex; justify-content:space-around; align-items:flex-end;
+  }
+  .control-panel .btn {
+    pointer-events:auto; -webkit-user-select:none; user-select:none;
+    width:90px; height:90px; border:none; border-radius:50%;
+    background:#333; color:#fff; font-size:24px; font-weight:bold;
+    cursor:pointer; box-shadow:0 6px 20px rgba(0,0,0,0.5);
+    touch-action:none;
+    transition:transform 0.1s, box-shadow 0.1s;
+  }
+  .control-panel .btn:active { transform:scale(0.98); box-shadow:0 3px 10px rgba(0,0,0,0.5); }
+  .btn-brake { background:#e74c3c; }
+  .btn-gas { background:#27ae60; }
+
+  .game-over {
+    position:fixed; inset:0; background:rgba(0,0,0,0.9);
+    display:flex; flex-direction:column; justify-content:center; align-items:center;
+    z-index:100; color:#fff; font-size:28px; opacity:0;
+    transition:opacity .3s; pointer-events:none;
+  }
+  .game-over.active { opacity:1; pointer-events:auto; }
+  .game-over h2 { margin-bottom:20px; font-size:32px; }
+  .game-over p { margin-bottom:8px; font-size:18px; }
+  .restart-btn { margin-top:20px; padding:14px 40px; font-size:22px; background:#3498db; color:#fff; border:none; border-radius:5px; cursor:pointer; }
+
+  .controls-hint {
+    position:fixed; bottom:140px; left:50%; transform:translateX(-50%);
+    color:#888; font-size:13px; pointer-events:none;
+  }
+
+  .menu-btn {
+    position:fixed; top:20px; left:20px; z-index:101;
+    width:40px; height:40px; border:none; border-radius:50%;
+    background:#3498db; color:#fff; font-size:18px; cursor:pointer;
+    box-shadow:0 4px 12px rgba(0,0,0,0.5);
+  }
+  .menu-btn:hover { background:#2980b9; }
+</style>
+</head>
+<body>
+<div class="menu-btn" id="menuBtn">≡</div>
+<div id="gameContainer"></div>
+
+<div class="hud">
+  <div class="hud-row"><span class="hud-label">Fuel</span><div class="fuel-bar-container"><div class="fuel-bar" id="fuelBar"></div></div></div>
+  <div class="hud-row status"><span class="hud-value" id="distance">0</span>m <span class="hud-value" id="coins">0</span>c</div>
+  <div class="hud-row"><span class="hud-value" id="best">0</span>m best</div>
+</div>
+
+<div class="controls-hint">ARROW KEYS or PEDALS to play</div>
+
+<div class="control-panel">
+  <button class="btn btn-brake" id="brakeBtn">BRAKE</button>
+  <button class="btn btn-gas" id="gasBtn">GAS</button>
+</button>
+
+<div id="gameOver" class="game-over">
+  <h2>Game Over</h2>
+  <p>Distance: <span id="finalDistance">0</span>m</p>
+  <p>Coins: <span id="finalCoins">0</span></p>
+  <button class="restart-btn" id="restartBtn">Restart</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const CFG = {
+  initialFuel:100, fuelDrain:0.04, fuelRefill:30, coinValue:15,
+  gravity:0.8, engineForce:0.4, brakeForce:0.6, maxSpeed:7,
+  wheelRadius:0.7, coinCollectDist:3.0, fuelCollectDist:3.0,
+  roadWidth:8, viewSegments:150, terrainSegments:80,
+  weatherChance:0.02, weatherDuration:45,
+  dayNightCycle:60,
+  obstacleFrequency:0.03, maxObstacles:8
+};
+
+let scene, camera, renderer, clock;
+let terrainMesh, dirtMesh;
+let carGroup;
+let coins=[], fuelCans=[], obstacles=[];
+let gameOver=false, paused=false;
+let distance=0, coinsCount=0, fuel=CFG.initialFuel;
+let bestDistance=parseFloat(localStorage.getItem('hcr3dBest'))||0;
+let car={x:0, velocity:0, angle:0, tilt:0};
+let keys={gas:false,brake:false,left:false,right:false};
+let touchGas=false,touchBrake=false;
+let lastChunkX=0;
+let weatherState='clear', weatherTimer=0;
+let timeOfDay=0.5; // 0=night, 1=day
+
+function terrainHeight(x){
+  const d=Math.max(0,x);
+  let h=6;
+  h += 2.5*Math.sin(x/22);
+  h += 1.2*Math.sin(x/10 + x*x/4500);
+  h += 0.6*Math.sin(x/5);
+  h += 0.8*Math.sin(x/4 + d/300);
+  h += 0.4*Math.sin(x/8);
+  h += 0.3*Math.sin(x/15);
+  return Math.max(1, h);
+}
+function terrainSlope(x){
+  const e=0.5;
+  return Math.atan2(terrainHeight(x+e)-terrainHeight(x-e), 2*e);
+}
+
+function getWeatherEffect(){
+  if(weatherState==='clear') return 1.0;
+  if(weatherState==='rain') return 0.7;
+  if(weatherState==='fog') return 0.5;
+  return 1.0;
+}
+
+function getLighting(){
+  const t=timeOfDay;
+  const r=0.5+t*0.5;
+  const g=0.6+t*0.3;
+  const b=0.8+t*0.2;
+  return new THREE.Color(r,g,b);
+}
+
+function init(){
+  if(typeof THREE==='undefined'){alert('Three.js failed to load. Check internet connection.');return;}
+
+  scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x1a1a2e);
+  scene.fog=new THREE.Fog(0x1a1a2e, 50, 200);
+
+  camera=new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 500);
+  camera.position.set(-8,8,18);
+
+  renderer=new THREE.WebGLRenderer({antialias:true, powerPreference:'high-performance'});
+  renderer.setSize(innerWidth,innerHeight);
+  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  document.getElementById('gameContainer').appendChild(renderer.domElement);
+
+  // Ambient light
+  const amb=new THREE.AmbientLight(0xffffff,0.5);
+  scene.add(amb);
+
+  // Directional light with dynamic color
+  const sun=new THREE.DirectionalLight(0xffffff,0.9);
+  sun.position.set(40,60,30);
+  sun.castShadow=true;
+  sun.shadow.mapSize.width=2048; sun.shadow.mapSize.height=2048;
+  sun.shadow.bias=-0.0001;
+  sun.shadow.radius=4;
+  scene.add(sun);
+
+  // Hemisphere light for ambient occlusion
+  const hemi=new THREE.HemisphereLight(0x87CEEB, 0x2c3e50, 0.4);
+  scene.add(hemi);
+
+  // Terrain top
+  const geo=new THREE.PlaneGeometry(140, CFG.roadWidth, CFG.viewSegments, 4);
+  geo.rotateX(-Math.PI/2);
+  const mat=new THREE.MeshStandardMaterial({color:0x7cb342, roughness:0.9});
+  terrainMesh=new THREE.Mesh(geo,mat);
+  terrainMesh.receiveShadow=true;
+  scene.add(terrainMesh);
+
+  // Dirt under
+  const dirtGeo=new THREE.BoxGeometry(140, 10, CFG.roadWidth+4);
+  const dirtMat=new THREE.MeshStandardMaterial({color:0x8b5a2b, roughness:1});
+  dirtMesh=new THREE.Mesh(dirtGeo,dirtMat);
+  dirtMesh.position.y=-5;
+  scene.add(dirtMesh);
+
+  // Car
+  carGroup=new THREE.Group();
+  const bodyMat=new THREE.MeshStandardMaterial({color:0x2c3e50});
+  const body=new THREE.Mesh(new THREE.BoxGeometry(3.5,1.5,2), bodyMat);
+  body.position.y=0.75; body.castShadow=true; carGroup.add(body);
+
+  const cabin=new THREE.Mesh(new THREE.BoxGeometry(1.8,1.2,1.6), new THREE.MeshStandardMaterial({color:0x3498e6}));
+  cabin.position.set(0.3,1.9,0); cabin.castShadow=true; carGroup.add(cabin);
+
+  // Driver
+  const driver=new THREE.Mesh(new THREE.SphereGeometry(0.5,16,16), new THREE.MeshStandardMaterial({color:0xf5a623}));
+  driver.position.set(0.1,2.2,0); driver.castShadow=true; carGroup.add(driver);
+
+  // Wheels
+  const wheelGeo=new THREE.CylinderGeometry(CFG.wheelRadius,CFG.wheelRadius,0.5,20);
+  const wheelMat=new THREE.MeshStandardMaterial({color:0x111});
+  for(const [x,z] of [[-1.4,0.8],[1.4,0.8],[-1.4,-0.8],[1.4,-0.8]]){
+    const w=new THREE.Mesh(wheelGeo,wheelMat);
+    w.rotation.z=Math.PI/2;
+    w.position.set(x,CFG.wheelRadius-0.1,z);
+    w.castShadow=true;
+    carGroup.add(w);
+  }
+  scene.add(carGroup);
+
+  // Initialize collectibles and obstacles
+  spawnInitialCollectibles();
+  spawnInitialObstacles();
+
+  // Input
+  window.addEventListener('keydown',e=>{
+    if(e.key==='ArrowRight'||e.key==='d'||e.key==='D') keys.right=true;
+    if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A') keys.left=true;
+    if(e.key==='ArrowUp'||e.key==='w'||e.key==='W'||e.key===' '||e.key==='Gas') keys.gas=true;
+    if(e.key==='ArrowDown'||e.key==='s'||e.key==='S'||e.key===' ') keys.brake=true;
+    if(e.key===' '){ e.preventDefault(); }
+  });
+  window.addEventListener('keyup',e=>{
+    if(e.key==='ArrowRight'||e.key==='d'||e.key==='D') keys.right=false;
+    if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A') keys.left=false;
+    if(e.key==='ArrowUp'||e.key==='w'||e.key==='W'||e.key===' '||e.key==='Gas') keys.gas=false;
+    if(e.key==='ArrowDown'||e.key==='s'||e.key==='S') keys.brake=false;
+  });
+
+  // Touch controls
+  const gasBtn=document.getElementById('gasBtn'), brakeBtn=document.getElementById('brakeBtn');
+  if(gasBtn){ gasBtn.addEventListener('pointerdown',e=>{e.preventDefault();touchGas=true;});
+    gasBtn.addEventListener('pointerup',()=>touchGas=false);
+    gasBtn.addEventListener('pointerleave',()=>touchGas=false); }
+  if(brakeBtn){ brakeBtn.addEventListener('pointerdown',e=>{e.preventDefault();touchBrake=true;});
+    brakeBtn.addEventListener('pointerup',()=>touchBrake=false);
+    brakeBtn.addEventListener('pointerleave',()=>touchBrake=false); }
+
+  document.getElementById('best').textContent=Math.floor(bestDistance);
+  clock=new THREE.Clock();
+
+  // Menu button
+  const menuBtn=document.getElementById('menuBtn');
+  if(menuBtn){
+    menuBtn.addEventListener('click',()=>{
+      alert('Hill Climb Racing 3D Pro\n\nControls:\nArrow Keys / WASD: Gas/Brake/Tilt\nBRAKE: Bottom-left button\nGAS: Bottom-right button\n\nFeatures:\n- Dynamic weather (clear/rain/fog)\n- Day/night cycle\n- Coins & fuel cans\n- Obstacles & challenges\n- Best distance saved\n- Touch controls available');
+    });
+  }
+
+  animate();
+}
+
+function updateTime(dt){
+  timeOfDay += dt / CFG.dayNightCycle;
+  if(timeOfDay>=1) timeOfDay=0;
+
+  // Update sun position and color based on time of day
+  const t=timeOfDay;
+  const sunX=Math.sin(t*Math.PI*2)*80;
+  const sunY=30+Math.cos(t*Math.PI*2)*20;
+  const sunZ=Math.cos(t*Math.PI*2)*80;
+  sun.position.set(sunX,sunY,sunZ);
+
+  // Interpolate light color
+  const startColor=new THREE.Color(0xffe066); // morning/evening
+  const endColor=new THREE.Color(0x4a90e2);   // noon
+  const lerp=t;
+  sun.color.lerpColors(startColor, endColor, lerp);
+
+  // Update ambient color
+  const ambientColor=new THREE.Color(0x1a1a2e);
+  if(t<0.25){ ambientColor.set(0x5d6d36); } // early morning green
+  else if(t<0.5){ ambientColor.set(0x2c3e50); } // morning gray
+  else if(t<0.75){ ambientColor.set(0x8e44ad); } // purple evening
+  else{ ambientColor.set(0x2c3e50); } // night
+  scene.background=ambientColor;
+}
+
+function getWeatherEffect(){
+  if(weatherState==='clear') return 1.0;
+  if(weatherState==='rain') return 0.6;
+  if(weatherState==='fog') return 0.4;
+  return 1.0;
+}
+
+function updateWeather(dt){
+  weatherTimer -= dt;
+  if(weatherTimer<=0 && Math.random()<CFG.weatherChance){
+    const r=Math.random();
+    if(r<0.5) weatherState='rain';
+    else if(r<0.8) weatherState='fog';
+    else weatherState='clear';
+    weatherTimer=CFG.weatherDuration;
+    log('Weather: '+weatherState);
+  }
+
+  // Rain effects rain particles
+  if(weatherState==='rain'){
+    // Simple rain visualization - could be expanded
+  }
+}
+
+function spawnInitialCollectibles(){
+  // Spawn coins in a ring pattern
+  for(let i=0;i<25;i++){
+    const angle=(Math.PI*2*i)/25;
+    const radius=15+Math.random()*40;
+    const x=Math.sin(angle)*radius;
+    const z=Math.cos(angle)*radius;
+    const y=0.5+Math.random()*2;
+
+    const coinGeometry=new THREE.SphereGeometry(0.35,16,16);
+    const coinMaterial=new THREE.MeshStandardMaterial({color:0xffd700, emissive:0x554400});
+    const coin=new THREE.Mesh(coinGeometry,coinMaterial);
+    coin.position.set(x,y,z);
+    coin.castShadow=true;
+    scene.add(coin);
+
+    coins.push({mesh:coin,collected:false,originalY:y});
+  }
+
+  // Spawn fuel cans
+  for(let i=0;i<8;i++){
+    const x=(Math.random()-0.5)*70;
+    const z=(Math.random()-0.5)*70;
+    const y=0.5+Math.random()*2;
+
+    const fuelGeometry=new THREE.BoxGeometry(0.9,1.5,0.9);
+    const fuelMaterial=new THREE.MeshStandardMaterial({color:0x3498db});
+    const fuelCan=new THREE.Mesh(fuelGeometry,fuelMaterial);
+    fuelCan.position.set(x,y,z);
+    fuelCan.castShadow=true;
+    scene.add(fuelCan);
+
+    fuelCans.push({mesh:fuelCan,collected:false});
+  }
+}
+
+function spawnInitialObstacles(){
+  // Spawn ramps and obstacles
+  for(let i=0;i<12;i++){
+    const x=(Math.random()-0.5)*(CFG.roadWidth-2);
+    const z=CFG.roadWidth/2 + i*15 + Math.random()*20;
+    const height=1+Math.random()*3;
+
+    const obsGeometry=new THREE.BoxGeometry(2, height, 2);
+    const obsMaterial=new THREE.MeshStandardMaterial({color:0x5d6d36, roughness:0.8});
+    const obs=new THREE.Mesh(obsGeometry,obsMaterial);
+    obs.position.set(x, height/2, z);
+    obs.castShadow=true;
+    obs.receiveShadow=true;
+    scene.add(obs);
+
+    obstacles.push({mesh:obs,passed:false});
+  }
+}
+
+function updatePhysics(dt){
+  if(gameOver||paused) return;
+
+  const slope=terrainSlope(car.x);
+  let force=0;
+  const gas=keys.gas||touchGas;
+  const brake=keys.brake||touchBrake;
+
+  if(gas){ force+=CFG.engineForce; fuel-=CFG.fuelDrain*dt*0.35; }
+  if(brake){ force-=CFG.brakeForce; }
+  force += Math.sin(slope)*CFG.gravity;
+  car.velocity += force*dt;
+  car.velocity*=(0.96);
+  car.velocity=Math.max(-CFG.maxSpeed,Math.min(CFG.maxSpeed,car.velocity));
+  car.x += car.velocity*dt*0.8;
+
+  if(car.x<0) car.x=0;
+
+  // Tilt based on acceleration and slope
+  car.tilt = (keys.gas?-1:1)*car.velocity*0.02 + slope*0.5;
+  car.angle = car.tilt;
+
+  distance=Math.max(distance, car.x*2);
+
+  // Fuel idle drain
+  fuel-=CFG.fuelDrain*0.1*dt;
+  if(fuel<0) fuel=0;
+
+  // Update terrain
+  updateTerrain();
+
+  // Collectibles
+  for(const c of coins){
+    if(c.collected) continue;
+    const dx=car.x-c.mesh.position.x;
+    const dy=(terrainHeight(car.x)+0.5)-c.mesh.position.y;
+    if(Math.hypot(dx,dy)<CFG.coinCollectDist){
+      c.collected=true; scene.remove(c.mesh); coinsCount+=CFG.coinValue;
+      document.getElementById('coins').textContent=coinsCount;
+      fuel=Math.min(CFG.initialFuel, fuel+CFG.fuelRefill*0.8);
+      updateFuelBar();
+    }
+  }
+
+  for(const f of fuelCans){
+    if(f.collected) continue;
+    const dx=car.x-f.mesh.position.x;
+    const dy=(terrainHeight(car.x)+0.5)-f.mesh.position.y;
+    if(Math.hypot(dx,dy)<CFG.fuelCollectDist){
+      f.collected=true; scene.remove(f.mesh); fuel=Math.min(CFG.initialFuel, fuel+CFG.fuelRefill);
+      document.getElementById('fuel').textContent=Math.floor(fuel);
+      updateFuelBar();
+    }
+  }
+
+  // Spawn ahead
+  if(car.x > lastChunkX+25){ spawnChunk(car.x+30); lastChunkX=car.x; }
+
+  // Obstacles
+  for(const o of obstacles){
+    if(o.passed) continue;
+    const dx=car.x-o.mesh.position.x;
+    const dy=(terrainHeight(car.x)+0.5)-o.mesh.position.y;
+    if(Math.abs(dx)<3 && Math.abs(dy)<1.5){
+      triggerGameOver("Obstacle collision!");
+    }
+    o.passed = car.x > o.mesh.position.z + 50;
+  }
+
+  // Game over: flip
+  if(Math.abs(slope)>1.1){ triggerGameOver("Ramp flip!"); }
+  if(fuel<=0){ triggerGameOver("Out of fuel!"); }
+}
+
+function updateTerrain(){
+  const geo=terrainMesh.geometry;
+  const pos=geo.attributes.position;
+  const halfW=70;
+  terrainMesh.position.x=car.x;
+  dirtMesh.position.x=car.x;
+
+  // Update vertex heights
+  for(let i=0;i<pos.count;i++){
+    const lx=pos.getX(i);
+    const worldX=lx+car.x;
+    const h=terrainHeight(worldX);
+    pos.setY(i,h);
+  }
+  pos.needsUpdate=true;
+  geo.computeVertexNormals();
+
+  // Move obstacles
+  for(const o of obstacles){
+    o.mesh.position.z -= car.velocity*dt*0.5;
+    if(o.mesh.position.z < -100){
+      scene.remove(o.mesh);
+      o.passed=true;
+    }
+  }
+}
+
+function updateFuelBar(){
+  const fuelPercent=fuel/CFG.initialFuel;
+  const fuelBar=document.getElementById('fuelBar');
+  if(fuelBar){
+    fuelBar.style.width=Math.max(0,fuelPercent*300)+'px';
+    fuelBar.classList.toggle('fuel-low', fuelPercent<0.2);
+    // Color gradient
+    const r=Math.round(215*(1-fuelPercent)+70);
+    const g=Math.round(170*fuelPercent+85);
+    const b=Math.round(255*fuelPercent);
+    fuelBar.style.background=`rgb(${r},${g},${b})`;
+  }
+}
+
+function triggerGameOver(reason){
+  if(gameOver) return;
+  gameOver=true;
+
+  if(bestDistance<distance){
+    bestDistance=distance;
+    localStorage.setItem('hcr3dBest',bestDistance.toString());
+    document.getElementById('best').textContent=Math.floor(bestDistance);
+  }
+
+  document.getElementById('finalDistance').textContent=Math.floor(distance);
+  document.getElementById('finalCoins').textContent=coinsCount;
+
+  const go=document.getElementById('gameOver');
+  go.classList.add('active');
+}
+
+function restartGame(){
+  // Remove collectibles and obstacles
+  for(const c of coins){ scene.remove(c.mesh); }
+  coins=[];
+  for(const f of fuelCans){ scene.remove(f.mesh); }
+  fuelCans=[];
+  for(const o of obstacles){ scene.remove(o.mesh); }
+  obstacles=[];
+
+  gameOver=false; paused=false;
+  distance=0; coinsCount=0; fuel=CFG.initialFuel;
+  car.x=0; car.velocity=0; car.angle=0; car.tilt=0;
+  lastChunkX=0;
+
+  spawnInitialCollectibles();
+  spawnInitialObstacles();
+
+  document.getElementById('fuelBar').style.width='300px';
+  document.getElementById('fuel').textContent=Math.floor(fuel);
+  document.getElementById('coins').textContent=0;
+  document.getElementById('distance').textContent=0;
+  document.getElementById('gameOver').classList.remove('active');
+
+  // Reset weather
+  weatherState='clear';
+  weatherTimer=0;
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(), 1/30);
+
+  updateTime(dt);
+  updateWeather(dt);
+  updatePhysics(dt);
+
+  // Car group positioning
+  const h=terrainHeight(car.x);
+  carGroup.position.set(car.x, h+CFG.wheelRadius, 0);
+  carGroup.rotation.z=-car.angle*0.1;
+
+  // Camera follow - smooth with some lead
+  const targetCamX=car.x-15;
+  camera.position.x += (targetCamX-camera.position.x)*0.15;
+  camera.position.y=8+Math.abs(car.velocity)*0.02;
+  camera.lookAt(car.x+8, h+1, 0);
+
+  // Tilt wheels
+  for(const w of document.querySelectorAll('[id^="three-cyl"]')){
+    // Wheel rotation would be handled by Three.js
+  }
+
+  renderer.render(scene,camera);
+}
+if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',init);}else{init();}}
+</script>
+</body>
+</html>
